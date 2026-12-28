@@ -1,0 +1,97 @@
+<!doctype html>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>XYRO AI</title>
+<style>
+body{margin:0 auto;max-width:520px;padding:14px;font:16px system-ui;background:#0f1020;color:#eef}
+.c{background:#1b1d36;border-radius:16px;padding:14px;margin:12px 0;overflow-x:auto}
+input,textarea,select{box-sizing:border-box;width:100%;padding:11px;margin:4px 0;border-radius:10px;border:1px solid #445;background:#0f1020;color:#eef;font:inherit}
+button{padding:11px 16px;margin:4px 2px;border:0;border-radius:10px;background:linear-gradient(90deg,#6c5ce7,#d6409f);color:#fff;font:inherit}
+img{max-width:100%}p{white-space:pre-wrap;overflow-wrap:anywhere}td{padding:4px 8px;font-size:13px}
+</style>
+<h2>⚡ XYRO AI</h2><div id="app"></div>
+<script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+<script>
+const $ = id => document.getElementById(id), app = $('app');
+let token = localStorage.t || '', pass = '';
+function el(tag, text, parent = app, cls) { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; parent.append(e); return e; }
+function btn(text, fn, parent) { const b = el('button', text, parent); b.onclick = async () => { b.disabled = true; try { await fn(); } catch (e) { alert(e.message); } b.disabled = false; }; return b; }
+function input(ph, type, parent) { const i = el('input', undefined, parent); i.placeholder = ph; i.type = type || 'text'; return i; }
+async function api(path, body) {
+  const r = await fetch('/api/' + path, { method: body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', Authorization: token, 'x-admin': pass }, body: body && JSON.stringify(body) });
+  const j = await r.json().catch(() => ({ error: 'Server error' }));
+  if (!r.ok) throw Object.assign(new Error(j.error), { status: r.status });
+  return j;
+}
+function login() {
+  app.replaceChildren();
+  const c = el('div', undefined, app, 'c'), e = input('Email', 'email', c), p = input('Password (8+)', 'password', c);
+  const go = signup => async () => { token = localStorage.t = (await api('auth', { email: e.value, password: p.value, signup })).token; await home(); };
+  btn('Login', go(false), c); btn('Sign up', go(true), c);
+}
+const names = { chat: 'AI Chat', edit: 'Photo Editing', image: 'Image Generation' };
+async function home() {
+  let d; try { d = await api('me'); } catch (e) { if (e.status === 401) return login(); throw e; }
+  app.replaceChildren();
+  const s = el('div', undefined, app, 'c');
+  el('b', d.plan.id.toUpperCase() + ' PLAN', s);
+  el('p', d.expires ? 'Expiry: ' + new Date(d.expires).toLocaleDateString('en-IN') : 'Daily limit raate 12 vage reset thay chhe', s);
+  const left = () => Object.keys(names).map(k => `${names[k]}: ${Math.max(0, d.plan[k] - (d.used[k] || 0))} / ${d.plan[k]} baki`).join('\n');
+  const usage = el('p', left(), s);
+  if (d.plan.id === 'free') btn('🚀 Upgrade to Pro', () => buy('pro'), s);
+  btn('Logout', () => { localStorage.removeItem('t'); token = ''; login(); }, s);
+  const w = el('div', undefined, app, 'c'), kind = el('select', undefined, w);
+  for (const k in names) el('option', names[k], kind).value = k;
+  const file = input('', 'file', w); file.accept = 'image/png,image/jpeg,image/webp'; file.hidden = true;
+  kind.onchange = () => file.hidden = kind.value !== 'edit';
+  const text = el('textarea', undefined, w); text.placeholder = 'Ahi lakho...';
+  let out;
+  btn('Send', async () => {
+    const k = kind.value; let image;
+    if (k === 'edit') {
+      const f = file.files[0];
+      if (!f || f.size > 4e6) throw new Error('4 MB thi nano photo pasand karo');
+      image = await new Promise(ok => { const r = new FileReader(); r.onload = () => ok(r.result); r.readAsDataURL(f); });
+    }
+    out.textContent = '⏳ Bani rahyu chhe...';
+    try {
+      const j = await api(k, { text: text.value, image });
+      out.textContent = j.text || '';
+      if (j.image) el('img', undefined, out).src = j.image;
+      d.used = (await api('me')).used; usage.textContent = left();
+    } catch (e) { out.textContent = ''; if (e.status === 402) btn('🚀 Upgrade', () => $('plans').scrollIntoView(), out); throw e; }
+  }, w);
+  out = el('p', '', w);
+  const ps = el('div'); ps.id = 'plans'; el('h3', 'Membership plans', ps);
+  for (const p of d.plans) {
+    const c = el('div', undefined, ps, 'c');
+    el('h3', `${p.id.toUpperCase()} · ₹${p.price}${p.price ? '/month' : ''}`, c);
+    const per = p.price ? 'mahine' : 'divase';
+    el('p', `✓ ${p.chat} chat / ${per}\n✓ ${p.edit} photo edit / ${per}\n✓ ${p.image} image / ${per}` + (p.id === 'premium' ? '\n✓ Advanced AI model' : ''), c);
+    if (p.price && p.price > d.plan.price) btn('Buy ' + p.id, () => buy(p.id), c);
+  }
+}
+async function buy(plan) {
+  const o = await api('order', { plan });
+  new Razorpay({ ...o, name: 'XYRO AI', description: plan + ' (30 days)', handler: async r => { try { await api('verify', r); alert('Plan chalu thai gayo!'); } catch (e) { alert(e.message); } await home(); } }).open();
+}
+async function adminPage() {
+  app.replaceChildren();
+  const c = el('div', undefined, app, 'c'), p = input('Admin password', 'password', c);
+  btn('Open', async () => {
+    pass = p.value;
+    const d = await api('admin'); app.replaceChildren();
+    for (const plan of d.plans) {
+      const box = el('div', undefined, app, 'c'); el('b', plan.id.toUpperCase(), box);
+      const f = {};
+      for (const k of ['price', 'chat', 'edit', 'image']) { el('div', k, box); f[k] = input(k, 'number', box); f[k].value = plan[k]; }
+      btn('Save', async () => { await api('admin/plan', { id: plan.id, ...Object.fromEntries(Object.entries(f).map(([k, i]) => [k, i.value])) }); alert('Saved'); }, box);
+    }
+    for (const [title, rows] of [['Users & subscriptions', d.users], ['Payments', d.payments]]) {
+      const box = el('div', undefined, app, 'c'); el('b', `${title} (${rows.length})`, box);
+      const t = el('table', undefined, box);
+      for (const r of rows) { const tr = el('tr', undefined, t); Object.values(r).forEach(v => el('td', String(v ?? '-'), tr)); }
+    }
+  }, c);
+}
+(location.hash === '#admin' ? adminPage() : home()).catch(e => alert(e.message));
+                                                                                    </script>
