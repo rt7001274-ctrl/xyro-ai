@@ -1,6 +1,6 @@
 const express = require('express'), crypto = require('crypto'), { Pool } = require('pg');
 const E = process.env;
-for (const k of ['DATABASE_URL','SECRET','OPENAI_API_KEY','ADMIN_PASSWORD']) if (!E[k]) throw new Error('Missing ' + k);
+for (const k of ['DATABASE_URL','SECRET','ADMIN_PASSWORD']) if (!E[k]) throw new Error('Missing ' + k);
 const db = new Pool({ connectionString: E.DATABASE_URL });
 const q = async (sql, p) => (await db.query(sql, p)).rows;
 const app = express();
@@ -20,7 +20,6 @@ async function activate(orderId) {
   if (p) await q("UPDATE users SET plan=$1, expires=now()+interval '30 days' WHERE id=$2", [p.plan, p.user_id]);
 }
 
-// Webhook needs the raw body, so it comes before express.json
 app.post('/api/webhook', express.raw({ type: '*/*' }), h(async (req, res) => {
   if (!E.RAZORPAY_WEBHOOK_SECRET || !same(hmac(E.RAZORPAY_WEBHOOK_SECRET, req.body), req.headers['x-razorpay-signature'])) fail(400, 'Bad signature');
   const ev = JSON.parse(req.body);
@@ -58,7 +57,6 @@ async function me(req) {
   if (!u) fail(401, 'Login karo');
   const paid = u.expires && u.expires > new Date();
   const [plan] = await q('SELECT * FROM plans WHERE id=$1', [paid ? u.plan : 'free']);
-  // Free resets at midnight India time; paid quota lasts for the 30 day subscription
   const period = paid ? 'p' + u.expires.getTime() : new Date(Date.now() + 19800000).toISOString().slice(0, 10);
   return { u, plan, paid, period };
 }
@@ -69,41 +67,23 @@ app.get('/api/me', h(async (req, res) => {
   res.json({ email: u.email, plan, expires: paid ? u.expires : null, used, plans: await q('SELECT * FROM plans ORDER BY price') });
 }));
 
-async function openai(path, body) {
-  const form = body instanceof FormData;
-  const r = await fetch('https://api.openai.com/v1/' + path, { method: 'POST', headers: { Authorization: 'Bearer ' + E.OPENAI_API_KEY, ...(form ? {} : { 'Content-Type': 'application/json' }) }, body: form ? body : JSON.stringify(body), signal: AbortSignal.timeout(180000) });
+async function gemini(text) {
+  if (!E.GEMINI_API_KEY) fail(503, 'AI haju chalu nathi');
+  const r = await fetch('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', { method: 'POST', headers: { Authorization: 'Bearer ' + E.GEMINI_API_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify({ model: E.GEMINI_MODEL || 'gemini-3.8-flash', messages: [{ role: 'user', content: text }] }), signal: AbortSignal.timeout(120000) });
   const j = await r.json();
-  if (!r.ok) { console.error(j.error); fail(502, 'AI service error'); }
-  return j;
+  if (!r.ok) { console.error(JSON.stringify(j)); fail(502, 'AI service error'); }
+  return j.choices[0].message.content;
 }
 
-// Count first (atomic), refund if the AI call fails
 const use = kind => h(async (req, res) => {
   const { u, plan, period } = await me(req);
   const text = String(req.body.text || '').trim().slice(0, 2000);
   if (!text) fail(400, 'Kaik lakho');
-  let img;
-  if (kind === 'edit') {
-    img = /^data:(image\/(png|jpeg|webp));base64,(.+)$/.exec(req.body.image || '');
-    if (!img) fail(400, 'JPG, PNG ke WEBP photo pasand karo (4 MB sudhi)');
-  }
+  if (kind !== 'chat') fail(503, 'Aa feature haju chalu nathi');
   const ok = plan[kind] > 0 && (await q('INSERT INTO usage VALUES($1,$2,$3,1) ON CONFLICT(user_id,kind,period) DO UPDATE SET n=usage.n+1 WHERE usage.n<$4 RETURNING n', [u.id, kind, period, plan[kind]])).length;
   if (!ok) fail(402, 'Limit puri thai gai. Upgrade karo.');
   try {
-    if (kind === 'chat') {
-      const model = plan.id === 'premium' ? E.PREMIUM_MODEL || 'gpt-6.1-terra' : E.CHAT_MODEL || 'gpt-6-luna';
-      const j = await openai('chat/completions', { model, messages: [{ role: 'user', content: text }], max_completion_tokens: 1500 });
-      return res.json({ text: j.choices[0].message.content });
-    }
-    const model = E.IMAGE_MODEL || 'gpt-image-2.6-flare';
-    let j;
-    if (img) {
-      const f = new FormData();
-      f.append('model', model); f.append('prompt', text);
-      f.append('image', new Blob([Buffer.from(img[3], 'base64')], { type: img[1] }), 'photo.' + img[2]);
-      j = await openai('images/edits', f);
-    } else j = await openai('images/generations', { model, prompt: text });
-    res.json({ image: 'data:image/png;base64,' + j.data[0].b64_json });
+    res.json({ text: await gemini(text) });
   } catch (e) {
     await q('UPDATE usage SET n=n-1 WHERE user_id=$1 AND kind=$2 AND period=$3', [u.id, kind, period]);
     throw e;
